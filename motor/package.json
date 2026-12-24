@@ -1,0 +1,9 @@
+{
+  "name": "mi-perro-motor",
+  "private": true,
+  "type": "module",
+  "description": "Three.js y las piezas de Mundos 2.0 que usa la web, juntas en web/motor.js",
+  "scripts": { "construir": "esbuild motor.js --bundle --minify --format=iife --target=es2020 --legal-comments=eof --outfile=../web/motor.js" },
+  "dependencies": { "three": "0.187.0" },
+  "devDependencies": { "esbuild": "0.28.2" }
+}

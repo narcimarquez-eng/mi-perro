@@ -914,9 +914,7 @@
   <div><span id="cargando-texto">Llevando a Manuel y al perro a la playa…</span><small id="cargando-detalle">Cargando la playa, el perro y a Manuel</small></div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/loaders/GLTFLoader.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/objects/Sky.js"></script>
+<script src="motor.js"></script>
 <script>
 (() => {
   const V3 = THREE.Vector3;
@@ -1029,11 +1027,11 @@
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
   renderer.localClippingEnabled = true;     // el corte del tejado en el mundo de bloques
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 0.62;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
 
   const scene = new THREE.Scene();
   const COLOR_NIEBLA = new THREE.Color('#cfe2ec');
@@ -1042,14 +1040,17 @@
 
   const SOL = new V3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - 42), THREE.MathUtils.degToRad(200));
 
-  const cielo = new THREE.Sky();
-  cielo.scale.setScalar(3000);
-  const u = cielo.material.uniforms;
-  u.turbidity.value = 2.5;
-  u.rayleigh.value = 1.2;
-  u.mieCoefficient.value = 0.004;
-  u.mieDirectionalG.value = 0.85;
-  u.sunPosition.value.copy(SOL);
+  // Cielo con nubes que se mueven (Mundos 2.0). ponerCielo cambia la hora: sol, atardecer y nubes
+  const cieloVivo = new MUNDOS.CieloDinamico({ brillo: 1.5 });
+  const cielo = cieloVivo.malla;
+  cielo.userData.siempre = true;  // sigue a la cámara: se ve en todas las zonas
+  const linealC = (c) => new THREE.Color(c).convertSRGBToLinear();
+  Object.entries({ uCenitDia: '#1f74c8', uHorizonteDia: '#b9e0f2', uCenitOcaso: '#4a4a8c', uHorizonteOcaso: '#f59a5c', uTinteNube: '#ffffff', uColorSol: '#fff4e0' })
+    .forEach(([k, c]) => cieloVivo.uniforms[k].value.copy(linealC(c)));
+  function ponerCielo(dirSol, ocaso, nubes) {
+    cieloVivo.ajustar({ dirSol, ocaso, nubes, dia: 1, niebla: 0.12, horizonte: linealC(ocaso > 0.5 ? '#f2b98f' : '#cfe2ec') });
+  }
+  ponerCielo(SOL, 0, 0.42);
   scene.add(cielo);
 
   scene.add(new THREE.HemisphereLight(0xcdeeff, 0xf3d9a4, 0.6));
@@ -1200,14 +1201,80 @@
 
         gl_FragColor = vec4(col, alpha);
         #include <tonemapping_fragment>
-        #include <encodings_fragment>
+        #include <colorspace_fragment>
       }`,
   });
   const geoAgua = new THREE.PlaneGeometry(1000, 1000, 320, 320);
   geoAgua.rotateX(-Math.PI / 2);
-  const agua = new THREE.Mesh(geoAgua, materialAgua);
-  agua.renderOrder = 2;
+  // El agua es un grupo con dos versiones: el mar con oleaje de Mundos 2.0 y la clásica, más ligera
+  const agua = new THREE.Group();
+  const aguaClasica = new THREE.Mesh(geoAgua, materialAgua);
+  aguaClasica.renderOrder = 2;
+  agua.userData.siempre = true;
+  agua.add(aguaClasica);
   scene.add(agua);
+  let mar = null;
+  function crearMar() {
+    const MAPA = 1024, LADO = 1024;  // hondura del mar, a un metro por celda
+    const m = new MUNDOS.MarOceanico(renderer, { tiempo: uTiempo });
+    const alturas = new Float32Array(MAPA * MAPA);
+    for (let j = 0; j < MAPA; j++) {
+      for (let i = 0; i < MAPA; i++) {
+        const x = (i / (MAPA - 1) - 0.5) * LADO, z = (j / (MAPA - 1) - 0.5) * LADO;
+        // altura() se queda en -3; para el color, el mar sigue bajando despacio hacia el horizonte
+        const costa = -z - 3 * Math.sin(0.11 * x) - 1.5 * Math.sin(0.27 * x + 1.0);
+        alturas[j * MAPA + i] = costa < -30 ? Math.max(0.1 * costa, -40) : altura(x, -z);
+      }
+    }
+    m.actualizarFondo({ terreno: { res: MAPA, tam: LADO, alturas, agua: { nivel: 0 } } });
+    m.u.uFondoFuera.value.set(0, 1);  // fuera del mapa, como en su borde
+    m.configurar({ viento: 4.5, direccion: 250, picado: 0.8, marDeFondo: 0.35 });
+    m.u.uSomero.value.copy(linealC('#4fd6cb'));
+    m.u.uHondo.value.copy(linealC('#0f6fa6'));
+    m.u.uDirSol.value.copy(SOL).normalize();
+    m.u.uColorSol.value.copy(linealC('#fff4e0'));
+    m.u.uEspuma.value.set(0.05, 1.3, 1.6, 0.35);
+    // el cielo se refleja en el agua
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const cuarto = new THREE.Scene();
+    cuarto.add(cieloVivo.copia());
+    m.material.envMap = pmrem.fromScene(cuarto, 0, 0.1, 200).texture;
+    pmrem.dispose();
+    m.material.envMapIntensity = 0.55;
+    agua.add(m.mesh);
+    aguaClasica.visible = false;
+    return m;
+  }
+  function quitarMar() {
+    if (!mar) return;
+    agua.remove(mar.mesh);
+    mar.material.envMap.dispose();
+    mar.dispose();
+    mar = null;
+    aguaClasica.visible = true;
+  }
+  // El oleaje se calcula en la gráfica: solo en ordenadores, y se quita si no va fluido. ?mar=no y ?mar=si mandan
+  {
+    const pedido = new URLSearchParams(location.search).get('mar');
+    const tactil = window.matchMedia('(pointer: coarse)').matches;
+    if (pedido !== 'no' && (pedido === 'si' || !tactil) && MUNDOS.marOceanicoDisponible(renderer)) {
+      try { mar = crearMar(); } catch (e) { console.warn('Mar con oleaje:', e); quitarMar(); }
+    }
+  }
+
+  // Resolución automática (Mundos 2.0): baja un poco si el juego no va fluido y la recupera cuando sobra
+  const PIXELES = Math.min(window.devicePixelRatio || 1, 2);
+  const resolucion = new MUNDOS.ResolucionDinamica({ objetivo: 50, minima: Math.min(1, PIXELES * 0.6) });
+  resolucion.configurar({ objetivo: 50, minima: Math.min(1, PIXELES * 0.6) }, PIXELES);
+  let vecesLento = 0;
+  function cuidarFluidez() {
+    const antes = resolucion.fps;
+    if (resolucion.fotograma(performance.now())) renderer.setPixelRatio(PIXELES * resolucion.factor);
+    if (mar && resolucion.fps !== antes) {  // hay una medida nueva
+      vecesLento = resolucion.fps < 32 ? vecesLento + 1 : 0;
+      if (vecesLento >= 4) quitarMar();
+    }
+  }
 
   // ---------- Huellas en la arena ----------
   const MAX_HUELLAS = 200;
@@ -1549,6 +1616,7 @@
     try { construirJuguetes(gJuguetes); } catch (e) { console.error('Cuarto de las pistas:', e); }
     try { construirFeria(gFeria); } catch (e) { console.error('Feria:', e); }
     try { construirArroyo(); } catch (e) { console.error('Arroyo mágico:', e); }
+    try { construirExcursion(); } catch (e) { console.error('Excursión:', e); }
     try { construirFantasticos(gFantasticos); } catch (e) { console.error('Animales fantásticos:', e); }
     try { construirSafari(gSafari); } catch (e) { console.error('Safari:', e); }
     try { construirCastillo(gHalloween); } catch (e) { console.error('Castillo del terror:', e); }
@@ -2431,14 +2499,14 @@
   function accionPrincipal() {
     if (!listo || pesca.activa) return;
     if (atl.activa) return atlPulsar();
-    if (jugador === 'perro') return ladrar();
+    if (jugador === 'perro') return juntoAExcursion(estado.pos) ? irDeExcursion() : ladrar();
     const a = accionNino();
     if (a) a.hacer();
   }
   let textoAccion = '';
   const btnSaltar = document.getElementById('btn-saltar');
   function actualizarBotonAccion() {
-    let t = '¡Guau!';
+    let t = juntoAExcursion(estado.pos) ? 'Excursión' : '¡Guau!';
     if (jugador === 'nino') {
       const a = accionNino();
       t = a ? a.texto : '…';
@@ -2705,7 +2773,7 @@
           col += pow(max(dot(R, uSol), 0.0), 300.0) * 4.0;
           gl_FragColor = vec4(col, alpha);
           #include <tonemapping_fragment>
-          #include <encodings_fragment>
+          #include <colorspace_fragment>
         }`,
     });
   }
@@ -2827,7 +2895,7 @@
     c.textBaseline = 'middle';
     c.fillText(texto, lienzo.width / 2, lienzo.height * 0.54);
     const tex = new THREE.CanvasTexture(lienzo);
-    tex.encoding = THREE.sRGBEncoding;
+    tex.colorSpace = THREE.SRGBColorSpace;
     return new THREE.Mesh(new THREE.PlaneGeometry(ancho, alto), new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide, toneMapped: false }));
   }
 
@@ -4069,7 +4137,7 @@
     }
     const t = new THREE.CanvasTexture(l);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.encoding = THREE.sRGBEncoding;
+    t.colorSpace = THREE.SRGBColorSpace;
     return t;
   }
   function texturaRayas() {
@@ -4082,7 +4150,7 @@
       c.fillRect(i * 8, 0, 8, 8);
     }
     const t = new THREE.CanvasTexture(l);
-    t.encoding = THREE.sRGBEncoding;
+    t.colorSpace = THREE.SRGBColorSpace;
     return t;
   }
 
@@ -5249,7 +5317,7 @@
     });
     const t = new THREE.CanvasTexture(l);
     t.wrapS = THREE.RepeatWrapping;
-    t.encoding = THREE.sRGBEncoding;
+    t.colorSpace = THREE.SRGBColorSpace;
     return t;
   }
   function texturaBarro() {
@@ -5272,7 +5340,7 @@
     c.restore();
     const t = new THREE.CanvasTexture(l);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.encoding = THREE.sRGBEncoding;
+    t.colorSpace = THREE.SRGBColorSpace;
     return t;
   }
   function texturaCamino() {
@@ -5294,7 +5362,7 @@
       c.fill();
     }
     const t = new THREE.CanvasTexture(l);
-    t.encoding = THREE.sRGBEncoding;
+    t.colorSpace = THREE.SRGBColorSpace;
     return t;
   }
   function texturaMadera() {
@@ -5308,7 +5376,7 @@
     }
     const t = new THREE.CanvasTexture(l);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.encoding = THREE.sRGBEncoding;
+    t.colorSpace = THREE.SRGBColorSpace;
     return t;
   }
 
@@ -5603,7 +5671,7 @@
     dentro.lienzoTele.height = 144;
     dentro.ctxTele = dentro.lienzoTele.getContext('2d');
     dentro.texTele = new THREE.CanvasTexture(dentro.lienzoTele);
-    dentro.texTele.encoding = THREE.sRGBEncoding;
+    dentro.texTele.colorSpace = THREE.SRGBColorSpace;
     const marcoTele = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.9, 0.08), matBlando('#1b1d20'));
     marcoTele.position.set(cx + 0.25, Yi + 1.05, cz - 5.55);
     const pantalla = new THREE.Mesh(new THREE.PlaneGeometry(1.38, 0.78), new THREE.MeshBasicMaterial({ map: dentro.texTele, toneMapped: false }));
@@ -6499,7 +6567,7 @@
           col = mix(col, uAgua, smoothstep(10.0, 70.0, dist));
           gl_FragColor = vec4(col, 1.0);
           #include <tonemapping_fragment>
-          #include <encodings_fragment>
+          #include <colorspace_fragment>
         }`,
     }));
     sup.rotation.x = -Math.PI / 2;
@@ -7220,7 +7288,7 @@
     pintar(l.getContext('2d'), w, h);
     const t = new THREE.CanvasTexture(l);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.encoding = THREE.sRGBEncoding;
+    t.colorSpace = THREE.SRGBColorSpace;
     t.anisotropy = 4;
     return t;
   }
@@ -7699,7 +7767,7 @@
   }
 
   // ---------- Ambiente de cada escenario (luz, niebla, cielo) ----------
-  const ambienteBase = { niebla: scene.fog, exp: 0.62, hemi: null, sol: sol.intensity, solColor: sol.color.clone(), sunPos: cielo.material.uniforms.sunPosition.value.clone() };
+  const ambienteBase = { niebla: scene.fog, exp: 0.62, hemi: null, sol: sol.intensity, solColor: sol.color.clone(), sunPos: SOL.clone() };
   scene.traverse((o) => { if (o.isHemisphereLight) ambienteBase.hemi = { l: o, c: o.color.clone(), g: o.groundColor.clone(), i: o.intensity }; });
   const nieblas = {
     ciudad: new THREE.Fog(new THREE.Color('#f2b98f'), 70, 330),
@@ -7708,7 +7776,6 @@
   };
   function ambiente(tema) {
     const H = ambienteBase.hemi;
-    const u = cielo.material.uniforms;
     // valores normales
     scene.fog = ambienteBase.niebla;
     scene.background = null;
@@ -7716,12 +7783,12 @@
     renderer.toneMappingExposure = ambienteBase.exp;
     sol.intensity = ambienteBase.sol;
     sol.color.copy(ambienteBase.solColor);
-    u.sunPosition.value.copy(ambienteBase.sunPos);
+    ponerCielo(ambienteBase.sunPos, 0, 0.42);
     if (H) { H.l.color.copy(H.c); H.l.groundColor.copy(H.g); H.l.intensity = H.i; }
     if (tema === 'ciudad') {
       // atardecer
       scene.fog = nieblas.ciudad;
-      u.sunPosition.value.setFromSphericalCoords(1, THREE.MathUtils.degToRad(84), THREE.MathUtils.degToRad(230));
+      ponerCielo(new V3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(84), THREE.MathUtils.degToRad(230)), 1, 0.5);
       sol.color.set('#ffb070');
       sol.intensity = 2.0;
       if (H) { H.l.color.set('#ffd6b0'); H.l.groundColor.set('#5a4a6a'); H.l.intensity = 0.8; }
@@ -8860,7 +8927,7 @@
     c.stroke();
     textoGrande(c, String(n), 64, 70, 78, n === 10 || n === 3 ? '#123b4a' : '#ffffff');
     const t = new THREE.CanvasTexture(l);
-    t.encoding = THREE.sRGBEncoding;
+    t.colorSpace = THREE.SRGBColorSpace;
     const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, toneMapped: false }));
     s.scale.setScalar(0.6);
     return s;
@@ -9083,7 +9150,7 @@
     l.width = 256;
     l.height = 64;
     const t = new THREE.CanvasTexture(l);
-    t.encoding = THREE.sRGBEncoding;
+    t.colorSpace = THREE.SRGBColorSpace;
     const m = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.4), new THREE.MeshBasicMaterial({ map: t, transparent: true, toneMapped: false }));
     return { m, l, t };
   }
@@ -9129,7 +9196,7 @@
     l.width = 1024;
     l.height = 320;
     const t = new THREE.CanvasTexture(l);
-    t.encoding = THREE.sRGBEncoding;
+    t.colorSpace = THREE.SRGBColorSpace;
     const pantalla = new THREE.Mesh(new THREE.PlaneGeometry(9, 2.8), new THREE.MeshBasicMaterial({ map: t, toneMapped: false }));
     pantalla.position.set(cx, 3.4, cz - 3.2);
     numeros.grupo.add(pantalla);
@@ -12222,7 +12289,7 @@
           col = mix(col, uNiebla, niebla);
           gl_FragColor = vec4(col, alpha);
           #include <tonemapping_fragment>
-          #include <encodings_fragment>
+          #include <colorspace_fragment>
         }`,
     });
     const aguaA = new THREE.Mesh(geoA, arroyo.materialAgua);
@@ -12805,6 +12872,45 @@
     scene.add(cartelP);
     arroyo.listo = true;
   }
+  // ---------- La excursión de Drako (otro juego, hecho con Mundos 2.0) ----------
+  // Un arco de troncos entre pinos. Van Manuel o Drako; al volver, Drako trae el collar dorado si lo encontró todo.
+  const PUERTA_EXCURSION = new V3(20, 0, -27);
+  const URL_EXCURSION = '../../Mundos-2.0/apps/excursion/';
+  const juntoAExcursion = (p) => Math.hypot(p.x - PUERTA_EXCURSION.x, p.z - PUERTA_EXCURSION.z) < 2.2;
+  function irDeExcursion() { fundido(() => { location.href = URL_EXCURSION; }); }
+  function construirExcursion() {
+    const G = new THREE.Group(), yE = suelo(PUERTA_EXCURSION.x, PUERTA_EXCURSION.z);
+    const madera = new THREE.MeshStandardMaterial({ color: linealC('#8a5a32'), roughness: 0.9 });
+    const hoja = new THREE.MeshStandardMaterial({ color: linealC('#2f7d4f'), roughness: 0.9, flatShading: true });
+    const oro = new THREE.MeshStandardMaterial({ color: linealC('#ffc21f'), roughness: 0.4 });
+    const poner = (geo, mat, x, y, z, rz = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.z = rz; m.castShadow = true; m.receiveShadow = true; G.add(m); return m; };
+    [-1.7, 1.7].forEach((x) => { poner(new THREE.CylinderGeometry(0.17, 0.21, 3.6, 12), madera, x, 1.6, 0); colisiones.push({ x: PUERTA_EXCURSION.x + x, z: PUERTA_EXCURSION.z, r: 0.3 }); });
+    poner(new THREE.CylinderGeometry(0.17, 0.17, 4.4, 12), madera, 0, 3.35, 0, Math.PI / 2);
+    [[-3.4, -0.8, 1.15], [3.3, -0.5, 1], [-2.7, -2.6, 0.8], [2.8, -2.4, 1.25]].forEach(([x, z, e]) => {
+      const base = suelo(PUERTA_EXCURSION.x + x, PUERTA_EXCURSION.z + z) - yE;
+      poner(new THREE.CylinderGeometry(0.14 * e, 0.18 * e, 1.2 * e, 8), madera, x, base + 0.5 * e, z);
+      [[1.15, 1.6, 1.5], [0.9, 1.4, 2.4], [0.6, 1.2, 3.2]].forEach(([r, h, y]) => poner(new THREE.ConeGeometry(r * e, h * e, 9), hoja, x, base + y * e, z));
+      colisiones.push({ x: PUERTA_EXCURSION.x + x, z: PUERTA_EXCURSION.z + z, r: 0.35 });
+    });
+    // un hueso dorado encima del cartel
+    poner(new THREE.CylinderGeometry(0.1, 0.1, 0.8, 12), oro, 0, 4.75, 0, Math.PI / 2);
+    [-0.42, 0.42].forEach((x) => [-0.11, 0.11].forEach((y) => poner(new THREE.SphereGeometry(0.17, 16, 12), oro, x, 4.75 + y, 0)));
+    const letrero = cartel('EXCURSIÓN', 3.2, 0.75);
+    letrero.position.set(0, 4.05, 0.05);
+    G.add(letrero);
+    const aro = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.25, 40), new THREE.MeshBasicMaterial({ color: '#ffd42a', transparent: true, opacity: 0.85, side: THREE.DoubleSide }));
+    aro.rotation.x = -Math.PI / 2;
+    aro.position.y = 0.08;
+    G.add(aro);
+    G.position.set(PUERTA_EXCURSION.x, yE, PUERTA_EXCURSION.z);
+    scene.add(G);
+    puntosAccion.push({ pos: new V3(PUERTA_EXCURSION.x, yE, PUERTA_EXCURSION.z), radio: 1.8, alto: 2, texto: 'De excursión', hacer: irDeExcursion });
+    // La partida de la excursión se guarda en el mismo navegador: las dos webs están en el mismo sitio
+    let premio = false;
+    try { premio = JSON.parse(localStorage.getItem('excursion-drako') || '{}').fin === true; } catch (e) { /* sin guardar */ }
+    if (premio) perro.traverse((o) => { if (o.isMesh && o.material.name === 'Collar') o.material = new THREE.MeshStandardMaterial({ color: linealC('#ffc21f'), roughness: 0.3, emissive: linealC('#7a4a00'), emissiveIntensity: 0.6 }); });
+  }
+
   // Cielo del bosque encantado: azul arriba, dorado y verde cerca de las copas
   let cieloBosque = null;
   function texturaCieloBosque() {
@@ -12819,7 +12925,7 @@
       c.fillStyle = g; c.fillRect(0, 0, w, hh);
     });
     l.mapping = THREE.EquirectangularReflectionMapping;
-    l.encoding = THREE.sRGBEncoding;
+    l.colorSpace = THREE.SRGBColorSpace;
     cieloBosque = l;
     return l;
   }
@@ -14253,7 +14359,7 @@
     atl.cvPantalla = document.createElement('canvas');
     atl.cvPantalla.width = 512; atl.cvPantalla.height = 222;
     atl.texPantalla = new THREE.CanvasTexture(atl.cvPantalla);
-    atl.texPantalla.encoding = THREE.sRGBEncoding;
+    atl.texPantalla.colorSpace = THREE.SRGBColorSpace;
     const pan = new THREE.Mesh(new THREE.PlaneGeometry(6.0, 2.6), new THREE.MeshBasicMaterial({ map: atl.texPantalla, toneMapped: false }));
     pan.position.set(0, 3.9, 0.17);   // un poco por delante del marco (el frente del marcador mira a +Z)
     marc.add(pan);
@@ -16102,7 +16208,7 @@
     t.magFilter = THREE.NearestFilter;
     t.minFilter = sinMip ? THREE.NearestFilter : THREE.NearestMipmapLinearFilter;
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.encoding = THREE.sRGBEncoding;
+    t.colorSpace = THREE.SRGBColorSpace;
     t.anisotropy = 4;
     t.userData.cv = cv;
     return t;
@@ -18097,7 +18203,7 @@
     cx.textAlign = 'center'; cx.textBaseline = 'middle';
     cx.fillText('¡Hola!', 128, 56);
     const texHola = new THREE.CanvasTexture(lienzo);
-    texHola.encoding = THREE.sRGBEncoding;
+    texHola.colorSpace = THREE.SRGBColorSpace;
     for (let k = 0; k < 14; k++) {
       const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: texHola, transparent: true, depthWrite: false, toneMapped: false }));
       sp.scale.set(1.8, 0.9, 1);
@@ -18668,7 +18774,7 @@
     for (let i = 0; i < 400; i++) { c.fillStyle = `rgba(0,0,0,${Math.random() * 0.15})`; c.fillRect(Math.random() * 256, Math.random() * 256, 3, 3); }
     const t = new THREE.CanvasTexture(l);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.encoding = THREE.sRGBEncoding;
+    t.colorSpace = THREE.SRGBColorSpace;
     return t;
   }
   // Caja de piedra con la textura a escala (2 m por baldosa)
@@ -19151,7 +19257,7 @@
       c.fillStyle = '#2a1a10'; c.fillRect(0, f * 32 + 30, 512, 3);
     }
     const t = new THREE.CanvasTexture(l);
-    t.encoding = THREE.sRGBEncoding;
+    t.colorSpace = THREE.SRGBColorSpace;
     t.wrapS = THREE.RepeatWrapping;
     t.repeat.set(4, 1);
     return t;
@@ -19167,7 +19273,7 @@
     c.beginPath(); c.ellipse(64, 150, 52, 40, 0, 0, Math.PI * 2); c.fill();
     if (k % 2) { c.fillStyle = '#1a1416'; c.beginPath(); c.moveTo(30, 40); c.lineTo(64, -10); c.lineTo(98, 40); c.fill(); }
     const t = new THREE.CanvasTexture(l);
-    t.encoding = THREE.sRGBEncoding;
+    t.colorSpace = THREE.SRGBColorSpace;
     const g = new THREE.Group();
     const marco = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.85, 0.1), new THREE.MeshStandardMaterial({ color: '#b8962e', roughness: 0.4, metalness: 0.6 }));
     const lienzo = new THREE.Mesh(new THREE.PlaneGeometry(1.25, 1.6), new THREE.MeshStandardMaterial({ map: t }));
@@ -19741,7 +19847,7 @@
     const c = l.getContext('2d');
     pintor(c, w, h);
     const t = new THREE.CanvasTexture(l);
-    t.encoding = THREE.sRGBEncoding;
+    t.colorSpace = THREE.SRGBColorSpace;
     return t;
   }
   const rndE = (() => { let s = 77; return () => ((s = (s * 16807) % 2147483647) / 2147483647); })();
@@ -21868,6 +21974,7 @@
       irPistas: () => irAJuguetes(),
       irFeria: () => irAFeria(),
       irArroyo: () => irAlArroyo(),
+      verExcursion: () => { estado.pos.set(20, 0, -25.4); estado.pos.y = suelo(20, -25.4); cam.yaw = 0; cam.pitch = 0.14; cam.dist = 8.5; cam.objetivo.copy(estado.pos); },
       irEstadio: () => irAlEstadio(),
       irBloques: () => irAlBloques(),
       bloques: () => ({ total: bl.total, figuras: bl.figuras.length, tipo: bl.tipo, tam: bl.tam, cat: bl.cat, hud: !bl.hud.raiz.hidden, pos: ninoE.pos.toArray().map((v) => +v.toFixed(2)), zona: zonaDe(ninoE.pos), nuevos: bl.nuevos, enSuelo: ninoE.enSuelo,
@@ -22255,6 +22362,7 @@
     requestAnimationFrame(bucle);
     const dt = Math.min(reloj.getDelta(), 0.05);
     uTiempo.value = reloj.elapsedTime;
+    cieloVivo.actualizar(reloj.elapsedTime);
     boya.position.y = Math.sin(reloj.elapsedTime * 1.4) * 0.08 - 0.15;
     boya.rotation.z = Math.sin(reloj.elapsedTime * 1.1) * 0.08;
     if (listo) {
@@ -22300,6 +22408,8 @@
       camera.position.set(-20, 6, -18);
       camera.lookAt(0, 0, 4);
     }
+    if (mar && agua.visible && !enElEspacio) mar.actualizar(dt, camera);
+    if (location.hash !== '#prueba') cuidarFluidez();
     renderer.render(enElEspacio ? espacio.escena : scene, camera);
   }
   bucle();
