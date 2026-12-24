@@ -22,6 +22,20 @@ Drako, un perro bretón español hecho con Blender (Python), y una playa de agua
 - `Espacio.py`: crea la nave espacial de Manuel (cabina abierta con cuatro asientos, cúpula de cristal, alas, tres motores con su fuego y patas de aterrizaje), la plataforma de despegue con su torre, un satélite y un robot explorador para Marte; exporta `web/espacio.glb` y renderiza `espacio.png`.
 - `web/index.html`: juego en el navegador (three.js). Manuel juega al balón con el perro y hay seis tareas: traer el balón, recoger conchas, encontrar el hueso, rescatar el balón del mar, saltar desde el muelle y nadar hasta la boya.
 
+## Three.js y piezas de Mundos 2.0
+
+La web no usa CDN: `web/motor.js` lleva dentro Three.js 0.187 y tres piezas de Mundos 2.0 (el cielo con nubes, el mar con oleaje y la resolución automática). Sale de la carpeta `motor/`:
+
+```sh
+cd motor
+npm install
+npm run construir
+```
+
+- `motor/compatibilidad.js` mantiene las luces, los colores y el descarte de piezas de Three.js 0.147, con el que se escribió el juego.
+- El mar con oleaje solo sale en ordenadores y se quita solo si no va fluido; en móvil y tableta se usa el agua de siempre. `?mar=si` y `?mar=no` lo fuerzan.
+- **La excursión de Drako**: el arco de troncos entre pinos, en las dunas, lleva a otro juego, que está en `apps/excursion/` del repositorio Mundos 2.0. Si Drako lo completa, en la playa lleva el collar dorado. En tu ordenador el enlace solo funciona con las dos webs publicadas en el mismo sitio.
+
 ## Renderizar
 
 En la pestaña **Actions**, ejecuta el workflow **Render Perro**. Deja las imágenes y los modelos en los artefactos `perro-3d` y `playa-web`.
