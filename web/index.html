@@ -808,6 +808,13 @@
   .pistas-grito.sale { animation: grito 1.3s ease-out forwards; }
   @keyframes grito { 0% { transform: translate(-50%, -50%) scale(0.4); opacity: 0; } 15% { transform: translate(-50%, -50%) scale(1.15); opacity: 1; } 70% { transform: translate(-50%, -50%) scale(1); opacity: 1; } 100% { transform: translate(-50%, -60%) scale(1); opacity: 0; } }
   @media (prefers-reduced-motion: reduce) { .pistas-grito.sale { animation: none; } }
+  .destinos { position: fixed; inset: 0; z-index: 60; display: flex; flex-wrap: wrap; align-content: center; justify-content: center; gap: 16px; padding: 20px; background: rgb(20 60 80 / 0.55); font-family: "Baloo 2", "Nunito", sans-serif; }
+  .destinos p { flex: 0 0 100%; margin: 0; text-align: center; font-size: 34px; font-weight: 800; color: #fffdf7; }
+  .destinos button { border: 0; cursor: pointer; font: inherit; font-weight: 800; color: #143c50; background: #fffdf7; }
+  .destinos .destino { width: 148px; padding: 14px 10px 16px; border-radius: 26px; font-size: 22px; box-shadow: 0 6px 0 #14a9bb; }
+  .destinos .destino span { display: block; font-size: 64px; line-height: 1.2; }
+  .destinos .quedarse { flex: 0 0 auto; margin: 0 calc(50% - 130px); width: 260px; padding: 10px 0; border-radius: 999px; font-size: 18px; }
+  .destinos button:focus-visible { outline: 4px solid #ffd42a; outline-offset: 3px; }
 </style>
 
 <canvas id="escena" aria-label="Playa en 3D con Drako, un perro bretón, y Manuel, que juegan con un balón"></canvas>
@@ -12873,11 +12880,37 @@
     arroyo.listo = true;
   }
   // ---------- La excursión de Drako (otro juego, hecho con Mundos 2.0) ----------
-  // Un arco de troncos entre pinos. Van Manuel o Drako; al volver, Drako trae el collar dorado si lo encontró todo.
+  // Un arco de troncos entre pinos, con dos destinos: el valle y la montaña nevada. Van Manuel o Drako; al volver,
+  // Drako trae el collar dorado si lo encontró todo en el valle, y la bufanda roja si ganó las tres estrellas en la nieve.
   const PUERTA_EXCURSION = new V3(20, 0, -27);
-  const URL_EXCURSION = '../../Mundos-2.0/apps/excursion/';
+  const DESTINOS = [{ emoji: '🌳', nombre: 'El valle', url: '../../Mundos-2.0/apps/excursion/' }, { emoji: '🏂', nombre: 'La nieve', url: '../../Mundos-2.0/apps/nieve/' }];
   const juntoAExcursion = (p) => Math.hypot(p.x - PUERTA_EXCURSION.x, p.z - PUERTA_EXCURSION.z) < 2.2;
-  function irDeExcursion() { fundido(() => { location.href = URL_EXCURSION; }); }
+  let menuDestinos = null;
+  function irDeExcursion() {
+    if (menuDestinos) return;
+    const pregunta = document.createElement('p');
+    pregunta.textContent = '¿Adónde vamos?';
+    menuDestinos = document.createElement('div');
+    menuDestinos.className = 'destinos';
+    menuDestinos.setAttribute('role', 'dialog');
+    menuDestinos.setAttribute('aria-label', pregunta.textContent);
+    menuDestinos.append(pregunta);
+    const cerrar = () => { menuDestinos.remove(); menuDestinos = null; };
+    const boton = (clase, emoji, texto, hacer) => {
+      const b = document.createElement('button'), e = document.createElement('span');
+      b.type = 'button'; b.className = clase; e.textContent = emoji;
+      b.append(e, texto);
+      b.addEventListener('click', hacer);
+      menuDestinos.append(b);
+      return b;
+    };
+    const primero = DESTINOS.map((d) => boton('destino', d.emoji, d.nombre, () => { cerrar(); fundido(() => { location.href = d.url; }); }))[0];
+    boton('quedarse', '', 'Me quedo en la playa', cerrar);
+    menuDestinos.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') cerrar(); });
+    teclas.clear();
+    document.body.append(menuDestinos);
+    primero.focus({ preventScroll: true });
+  }
   function construirExcursion() {
     const G = new THREE.Group(), yE = suelo(PUERTA_EXCURSION.x, PUERTA_EXCURSION.z);
     const madera = new THREE.MeshStandardMaterial({ color: linealC('#8a5a32'), roughness: 0.9 });
@@ -12906,9 +12939,23 @@
     scene.add(G);
     puntosAccion.push({ pos: new V3(PUERTA_EXCURSION.x, yE, PUERTA_EXCURSION.z), radio: 1.8, alto: 2, texto: 'De excursión', hacer: irDeExcursion });
     // La partida de la excursión se guarda en el mismo navegador: las dos webs están en el mismo sitio
-    let premio = false;
-    try { premio = JSON.parse(localStorage.getItem('excursion-drako') || '{}').fin === true; } catch (e) { /* sin guardar */ }
-    if (premio) perro.traverse((o) => { if (o.isMesh && o.material.name === 'Collar') o.material = new THREE.MeshStandardMaterial({ color: linealC('#ffc21f'), roughness: 0.3, emissive: linealC('#7a4a00'), emissiveIntensity: 0.6 }); });
+    const conseguido = (clave) => { try { return JSON.parse(localStorage.getItem(clave) || '{}').fin === true; } catch (e) { return false; } };
+    if (conseguido('excursion-drako')) perro.traverse((o) => { if (o.isMesh && o.material.name === 'Collar') o.material = new THREE.MeshStandardMaterial({ name: 'Collar', color: linealC('#ffc21f'), roughness: 0.3, emissive: linealC('#7a4a00'), emissiveIntensity: 0.6 }); });
+    if (conseguido('nieve-drako')) {
+      const collares = [];
+      perro.traverse((o) => { if (o.isMesh && o.name !== 'bufanda' && /^Collar/.test(o.material.name || o.name)) collares.push(o); });
+      const collar = collares[0];
+      if (collar) {
+        const g = collar.geometry.clone();
+        g.computeBoundingBox();
+        const c = g.boundingBox.getCenter(new V3());
+        g.translate(-c.x, -c.y, -c.z); g.scale(1.14, 1.9, 1.14); g.translate(c.x, c.y, c.z);
+        const bufanda = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: linealC('#d8262c'), roughness: 0.95 }));
+        bufanda.name = 'bufanda';
+        bufanda.castShadow = true;
+        collar.add(bufanda);
+      }
+    }
   }
 
   // Cielo del bosque encantado: azul arriba, dorado y verde cerca de las copas
