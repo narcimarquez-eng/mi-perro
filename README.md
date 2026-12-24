@@ -34,7 +34,7 @@ npm run construir
 
 - `motor/compatibilidad.js` mantiene las luces, los colores y el descarte de piezas de Three.js 0.147, con el que se escribió el juego.
 - El mar con oleaje solo sale en ordenadores y se quita solo si no va fluido; en móvil y tableta se usa el agua de siempre. `?mar=si` y `?mar=no` lo fuerzan.
-- **El arco «Excursión»**, entre pinos en las dunas, deja elegir entre dos juegos del repositorio Mundos 2.0: el valle (`apps/excursion/`) y la nieve (`apps/nieve/`). Si Drako los completa, en la playa lleva el collar dorado y la bufanda roja. En tu ordenador los enlaces solo funcionan con las dos webs publicadas en el mismo sitio.
+- **El arco «Excursión»**, entre pinos en las dunas, deja elegir entre dos juegos del repositorio Mundos 2.0: el valle (`apps/excursion/`) y la nieve (`apps/nieve/`). En el valle va Drako y en la nieve patina Manuel. Al completarlos, Drako lleva en la playa el collar dorado y la bufanda roja. En tu ordenador los enlaces solo funcionan con las dos webs publicadas en el mismo sitio.
 
 ## Renderizar
 
